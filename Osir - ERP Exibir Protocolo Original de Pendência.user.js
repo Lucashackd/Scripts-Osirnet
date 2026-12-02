@@ -3,9 +3,14 @@
 // @namespace    https://github.com/Lucashackd/Scripts-Osirnet
 // @version      1.10.0
 // @description  Em "Pendência de Material/Equipamento", adiciona o botão "Exibir o Protocolo Original": abre em um iFrame a visão geral (somente leitura) do protocolo citado em "--- Solicitação Original ---".
+// @author       Lucashackd
 // @match        https://erp.osirnet.com.br/*
 // @run-at       document-start
 // @grant        none
+// @homepageURL  https://github.com/Lucashackd/Scripts-Osirnet
+// @downloadURL  https://raw.githubusercontent.com/Lucashackd/Scripts-Osirnet/main/
+// @updateURL    https://raw.githubusercontent.com/Lucashackd/Scripts-Osirnet/main/
+// @supportURL   https://github.com/Lucashackd/Scripts-Osirnet/issues
 // ==/UserScript==
 
 /*
