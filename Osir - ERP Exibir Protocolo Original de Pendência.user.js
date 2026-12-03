@@ -1,16 +1,11 @@
 // ==UserScript==
 // @name         Osir - ERP Exibir Protocolo Original de Pendência
 // @namespace    https://github.com/Lucashackd/Scripts-Osirnet
-// @version      1.10.0
+// @version      1.11.1
 // @description  Em "Pendência de Material/Equipamento", adiciona o botão "Exibir o Protocolo Original": abre em um iFrame a visão geral (somente leitura) do protocolo citado em "--- Solicitação Original ---".
-// @author       Lucashackd
 // @match        https://erp.osirnet.com.br/*
 // @run-at       document-start
 // @grant        none
-// @homepageURL  https://github.com/Lucashackd/Scripts-Osirnet
-// @downloadURL  https://raw.githubusercontent.com/Lucashackd/Scripts-Osirnet/main/Osir%20-%20ERP%20Exibir%20Protocolo%20Original%20de%20Pend%C3%AAncia.user.js
-// @updateURL    https://raw.githubusercontent.com/Lucashackd/Scripts-Osirnet/main/Osir%20-%20ERP%20Exibir%20Protocolo%20Original%20de%20Pend%C3%AAncia.user.js
-// @supportURL   https://github.com/Lucashackd/Scripts-Osirnet/issues
 // ==/UserScript==
 
 /*
@@ -39,7 +34,7 @@
    * 0. CONFIGURAÇÃO
    * ==================================================================== */
   const CONFIG = {
-    VERSAO: '1.10.0',
+    VERSAO: '1.11.1',
     CATEGORIA_ALVO: 'Pendência de Material/Equipamento',
     BOTAO_TEXTO: 'Exibir o Protocolo Original',
     API_PORTA: '45701',
@@ -131,6 +126,9 @@
     const idsResposta = new Map();
     let origemApi = null;
 
+    const origemApiPadrao = () =>
+      `${location.protocol}//${location.hostname}:${CONFIG.API_PORTA}`;
+
     const ehUrlApi = (raw) => {
       try {
         const u = new URL(raw, location.href);
@@ -140,9 +138,22 @@
       }
     };
 
+    const jwtExpirado = (jwt) => {
+      try {
+        const p = jwt.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+        const bin = atob(p + '='.repeat((4 - (p.length % 4)) % 4));
+        const payload = JSON.parse(
+          new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)))
+        );
+        return Boolean(payload && payload.exp && payload.exp * 1000 <= Date.now() + 15000);
+      } catch (_) {
+        return false;
+      }
+    };
+
     const guardarToken = (valor) => {
       const bruto = String(valor || '').replace(/^Bearer\s+/i, '').trim();
-      if (!JWT_RE.test(bruto)) return;
+      if (!JWT_RE.test(bruto) || jwtExpirado(bruto)) return;
       const i = tokens.indexOf(bruto);
       if (i === 0) return;
       if (i > 0) tokens.splice(i, 1);
@@ -163,7 +174,8 @@
     const protocoloOriginalVisivel = () => {
       const marcador = /Solicita[çc][ãa]o\s+Original[\s\S]{0,80}?Protocolo\s*[:#]?\s*(\d{4,})/i;
       const titulos = Array.from(document.querySelectorAll('p'))
-        .filter((p) => norm(p.textContent) === 'demanda do cliente');
+        .filter((p) => norm(p.textContent) === 'demanda do cliente')
+        .sort((a, b) => (b.getClientRects().length > 0 ? 1 : 0) - (a.getClientRects().length > 0 ? 1 : 0));
 
       for (const titulo of titulos) {
         const card = titulo.closest('[role="presentation"]') || titulo.parentElement?.parentElement?.parentElement;
@@ -224,15 +236,36 @@
       const ids = coletarAssignmentIds(json);
 
       for (const id of ids) {
-        if (!idsResposta.has(id) && idsResposta.size >= 40) continue;
-        if (!idsResposta.has(id)) idsResposta.set(id, new Set());
-        idsResposta.get(id).add(observacao);
+        const existentes = idsResposta.get(id) || new Set();
+        existentes.add(observacao);
+        if (idsResposta.has(id)) {
+          idsResposta.delete(id);
+        } else if (idsResposta.size >= 40) {
+          const maisAntigo = idsResposta.keys().next().value;
+          if (maisAntigo !== undefined) idsResposta.delete(maisAntigo);
+        }
+        idsResposta.set(id, existentes);
       }
+    };
+
+    const anotarOrigem = (rawUrl) => {
+      try {
+        const u = new URL(rawUrl, location.href);
+        if (u.hostname !== location.hostname || !/^https?:$/.test(u.protocol)) return;
+
+        const ehPrefixoApi = u.pathname.toLowerCase().startsWith(CONFIG.API_PREFIXO.toLowerCase());
+        const ehPortaApi = u.port === String(CONFIG.API_PORTA);
+        if (!ehPrefixoApi && !ehPortaApi) return;
+
+        origemApi = u.origin;
+      } catch (_) {}
     };
 
     const aprender = (metodo, rawUrl, body) => {
       try {
         if (!ehUrlApi(rawUrl)) return null;
+
+        anotarOrigem(rawUrl);
 
         const protoOriginal = protocoloOriginalVisivel();
         const protoTela = protocoloAtual();
@@ -250,19 +283,25 @@
         const exemplo = curto(rawUrl);
         const chave = `${metodoNorm} ${exemplo}`;
 
-        if (!observados.has(chave)) {
-          observados.set(chave, {
-            metodo: metodoNorm,
-            endpoint: exemplo,
-            correspondeAoProtocoloOriginal: !!(protoOriginal && encontrados.includes(protoOriginal)),
-            correspondeAIdDaTela: !!(protoTela && encontrados.includes(protoTela)),
-          });
+        if (observados.has(chave)) {
+          observados.delete(chave);
+        } else if (observados.size >= 50) {
+          const maisAntiga = observados.keys().next().value;
+          if (maisAntiga !== undefined) observados.delete(maisAntiga);
         }
 
+        observados.set(chave, {
+          metodo: metodoNorm,
+          endpoint: exemplo,
+          correspondeAoProtocoloOriginal: !!(protoOriginal && encontrados.includes(protoOriginal)),
+          correspondeAIdDaTela: !!(protoTela && encontrados.includes(protoTela)),
+        });
+
         if (metodoNorm === 'GET') {
+          const baseApi = origemApi || origemApiPadrao();
           for (const refProto of [protoOriginal, protoTela]) {
             if (refProto && numeroNa(completo, refProto)) {
-              const shape = u.origin + completo.replace(
+              const shape = baseApi + completo.replace(
                 new RegExp('(?<!\\d)' + refProto + '(?!\\d)', 'g'),
                 '{protocolo}'
               );
@@ -271,8 +310,6 @@
             }
           }
         }
-
-        anotarOrigem(rawUrl);
 
         return {
           observacao: `${metodoNorm} ${exemplo}`,
@@ -299,14 +336,6 @@
       } catch (_) {
         return '';
       }
-    };
-
-    const anotarOrigem = (rawUrl) => {
-      if (origemApi) return;
-
-      try {
-        origemApi = new URL(rawUrl, location.href).origin;
-      } catch (_) {}
     };
 
     const hookFetch = () => {
@@ -406,12 +435,19 @@
     hookXhr();
 
     return {
-      tokensCapturados: () => tokens.slice(),
+      tokensCapturados: () => {
+        for (let i = tokens.length - 1; i >= 0; i--) {
+          if (jwtExpirado(tokens[i])) tokens.splice(i, 1);
+        }
+        return tokens.slice();
+      },
       formasAprendidas: () => Array.from(aprendidos.values()),
       requisicoesObservadas: () => Array.from(observados.values()),
       idsObservados: () => Array.from(idsResposta.entries())
+        .reverse()
         .map(([id, fontes]) => ({ id, fontes: Array.from(fontes) })),
-      origemApi: () => origemApi || `${location.protocol}//${location.hostname}:${CONFIG.API_PORTA}`,
+      origemApi: () => origemApi || origemApiPadrao(),
+      origemApiPadrao,
       protocoloAtual,
       protocoloOriginalVisivel,
     };
@@ -474,7 +510,7 @@
   const Api = (() => {
     let funcionou = null;
 
-    async function getUrl(url) {
+    async function getUrl(url, permitirFallbackOrigem = true) {
       if (!nativeFetch) {
         throw new ErroFluxo('SEM_FETCH', 'fetch indisponível neste contexto.');
       }
@@ -508,6 +544,7 @@
           });
 
           if (res.status === 401 || res.status === 403) {
+            if (funcionou === token) funcionou = null;
             ultimo = new ErroFluxo(
               'HTTP_' + res.status,
               `HTTP ${res.status} em ${curto(url)}`,
@@ -525,9 +562,40 @@
             );
           }
 
-          funcionou = token;
+          const ct = String(res.headers.get('content-type') || '').toLowerCase();
+          const texto = await res.text();
+          const trimmed = texto.trim();
 
-          const json = await res.json();
+          if (ct.includes('text/html') || trimmed.startsWith('<!DOCTYPE') || trimmed.startsWith('<html') || trimmed.startsWith('<')) {
+            if (permitirFallbackOrigem) {
+              try {
+                const u = new URL(url, location.href);
+                const padrao = new URL(Net.origemApiPadrao());
+                if (u.origin !== padrao.origin) {
+                  u.protocol = padrao.protocol;
+                  u.host = padrao.host;
+                  return await getUrl(u.toString(), false);
+                }
+              } catch (_) {}
+            }
+
+            throw new ErroFluxo(
+              'RESPOSTA_HTML',
+              `A URL ${curto(url)} retornou HTML em vez de JSON (origem consultada: ${new URL(url, location.href).origin}).`
+            );
+          }
+
+          let json;
+          try {
+            json = trimmed ? JSON.parse(trimmed) : null;
+          } catch (_) {
+            throw new ErroFluxo(
+              'JSON_INVALIDO',
+              `Resposta inválida (não-JSON) em ${curto(url)}`
+            );
+          }
+
+          funcionou = token;
 
           if (json && json.success === false) {
             throw new ErroFluxo(
@@ -702,7 +770,8 @@
             p.parentElement.parentElement &&
             p.parentElement.parentElement.parentElement)
         )
-        .filter(Boolean);
+        .filter(Boolean)
+        .sort((a, b) => (b.getClientRects().length > 0 ? 1 : 0) - (a.getClientRects().length > 0 ? 1 : 0));
     }
 
     const semTags = (x) => norm(String(x).replace(/<[^>]*>/g, ''));
@@ -1235,6 +1304,10 @@
         transition: transform .2s ease;
       }
 
+      .anexo-preview img[hidden] {
+        display: none;
+      }
+
       .anexo-preview.tem-imagem:hover img {
         transform: scale(1.03);
       }
@@ -1650,47 +1723,54 @@
       }
 
       const origem = location.origin;
-      const origemApi = Net.origemApi();
       const EXT_IMG = /\.(jpe?g|png|gif|webp|bmp|svg|avif)$/i;
+      const mimePorExtensao = (nome) => {
+        const ext = String(nome || '').split('.').pop().toLowerCase();
+        return ({
+          jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png',
+          gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp',
+          svg: 'image/svg+xml', avif: 'image/avif'
+        })[ext] || 'application/octet-stream';
+      };
 
       const cards = itens.map((f) => {
         const nome = txt(f.title) || txt(f.name) || ('Anexo ' + f.id);
-        const mime = String(f.mimetype || '').toLowerCase();
+        const mimeInformado = String(f.mimetype || '').trim().toLowerCase();
         const ehImagem =
-          mime.startsWith('image/') ||
+          mimeInformado.startsWith('image/') ||
           EXT_IMG.test(String(f.name || '')) ||
           EXT_IMG.test(String(f.title || ''));
         const possuiArquivo = f.hasFile !== false;
 
         const dirLimpo = String(f.dir || '').replace(/\\/g, '/').trim();
         const nameLimpo = String(f.name || '').replace(/\\/g, '/').trim();
+        const mimeArquivo = mimeInformado || mimePorExtensao(nameLimpo || nome);
+        const referenciaFileView = Boolean(dirLimpo && nameLimpo);
 
+        // Para imagens, usar o FileView autenticado; o caminho físico não é
+        // uma URL pública de visualização confiável.
         const caminhoFisico = dirLimpo && nameLimpo
           ? (/^https?:\/\//i.test(dirLimpo)
               ? `${dirLimpo.replace(/\/+$/, '')}/${nameLimpo.replace(/^\/+/, '')}`
               : `${origem}/${dirLimpo.replace(/^\/+|\/+$/g, '')}/${nameLimpo.replace(/^\/+/, '')}`)
           : '';
-
-        const caminhoApi = dirLimpo && nameLimpo && !/^https?:\/\//i.test(dirLimpo)
-          ? `${origemApi}/${dirLimpo.replace(/^\/+|\/+$/g, '')}/${nameLimpo.replace(/^\/+/, '')}`
-          : '';
-
         const chaveArquivo = String(f.name || f.id || '');
-        const urlFallback =
-          `${origem}/api/general/file/${encodeURIComponent(chaveArquivo)}`;
-
+        const urlFallback = `${origem}/api/general/file/${encodeURIComponent(chaveArquivo)}`;
         const urlAnexo = caminhoFisico || urlFallback;
 
         const criado = f.created ? fmtData(f.created) : '';
         const autor = txt(f.createdByUser);
-        const podeAmpliar = Boolean(ehImagem && possuiArquivo && urlAnexo);
+        const podeAmpliar = Boolean(ehImagem && possuiArquivo && referenciaFileView);
 
         const preview = podeAmpliar
           ? `<img
-              src="${esc(urlAnexo)}"
-              ${caminhoApi ? `data-api-src="${esc(caminhoApi)}"` : ''}
+              hidden
+              data-file-dir="${esc(dirLimpo)}"
+              data-file-name="${esc(nameLimpo)}"
+              data-file-mimetype="${esc(mimeArquivo)}"
               alt="${esc(nome)}"
             >
+            <div class="anexo-sem-preview">Carregando pré-visualização…</div>
             <div class="anexo-overlay" aria-hidden="true">
               <div class="anexo-overlay-icone">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -1703,15 +1783,14 @@
               <span class="anexo-overlay-texto">Ampliar imagem</span>
             </div>`
           : `<div class="anexo-sem-preview">
-              ${possuiArquivo ? 'Arquivo anexado' : 'Arquivo indisponível'}
+              ${!possuiArquivo ? 'Arquivo indisponível' : (ehImagem ? 'Pré-visualização indisponível' : 'Arquivo anexado')}
             </div>`;
 
-        const acoes = possuiArquivo && urlAnexo
-          ? `
+        let acoes = '<div class="anexo-meta">O registro não possui arquivo disponível.</div>';
+        if (possuiArquivo && podeAmpliar) {
+          acoes = `
             <div class="anexo-acoes">
-              <a href="${esc(urlAnexo)}"
-                 target="_blank"
-                 rel="noopener noreferrer">
+              <a href="#" data-anexo-abrir="true" title="Carregar o arquivo autenticado e abrir em nova aba">
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
                   <polyline points="15 3 21 3 21 9"></polyline>
@@ -1720,8 +1799,23 @@
                 Abrir em nova aba
               </a>
             </div>
-          `
-          : '<div class="anexo-meta">O registro não possui arquivo disponível.</div>';
+          `;
+        } else if (possuiArquivo && ehImagem) {
+          acoes = '<div class="anexo-meta">Não há referência suficiente para consultar esta imagem no FileView.</div>';
+        } else if (possuiArquivo && urlAnexo) {
+          acoes = `
+            <div class="anexo-acoes">
+              <a href="${esc(urlAnexo)}" target="_blank" rel="noopener noreferrer">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+                  <polyline points="15 3 21 3 21 9"></polyline>
+                  <line x1="10" y1="14" x2="21" y2="3"></line>
+                </svg>
+                Abrir em nova aba
+              </a>
+            </div>
+          `;
+        }
 
         const metaLinhas = [
           criado,
@@ -1730,19 +1824,13 @@
 
         return `
           <article class="anexo-card">
-
             <div class="anexo-preview${podeAmpliar ? ' tem-imagem' : ''}"${podeAmpliar ? ' role="button" tabindex="0" title="Clique para ampliar"' : ''}>
               ${preview}
             </div>
-
             <div class="anexo-info">
-
               ${metaLinhas.length ? `<div class="anexo-meta">${metaLinhas.map(esc).join('<br>')}</div>` : ''}
-
               ${acoes}
-
             </div>
-
           </article>
         `;
       }).join('');
@@ -1752,7 +1840,6 @@
           <span>${esc(total)} anexo(s) encontrado(s)</span>
           <span>Clique na imagem para ampliar na mesma aba</span>
         </div>
-
         <div class="anexos-grid">
           ${cards}
         </div>
@@ -2197,6 +2284,7 @@
 
       let aberto = true;
       const blobUrls = [];
+      const arquivosEmCache = new Map();
       let dx = 0;
       let dy = 0;
       let larguraAtual = null;
@@ -2376,6 +2464,7 @@
             URL.revokeObjectURL(u);
           } catch (_) {}
         });
+        arquivosEmCache.clear();
         raiz.remove();
       };
 
@@ -2404,85 +2493,133 @@
         msgStatus = null;
       };
 
-      function carregarMiniaturaFallback(img) {
-        if (!nativeFetch || !aberto) return Promise.resolve();
-        if (img.__fallbackPromise) return img.__fallbackPromise;
-
-        img.__fallbackPromise = (async () => {
-          const urls = Array.from(
-            new Set([img.src, img.dataset.apiSrc].filter(Boolean))
+      function dataUriParaBlob(dataUri) {
+        const m = /^data:(image\/[a-z0-9.+-]+);base64,([\s\S]+)$/i.exec(String(dataUri || ''));
+        if (!m) {
+          throw new ErroFluxo(
+            'FILEVIEW_RESPOSTA_INVALIDA',
+            'A API FileView não retornou uma imagem em formato data URI.'
           );
-          const tokens = Auth.candidatos();
+        }
 
-          const tentarBlob = async (url, init) => {
-            const res = await nativeFetch(url, init);
-            if (!res.ok) return null;
+        const binario = atob(m[2].replace(/\s/g, ''));
+        const bytes = new Uint8Array(binario.length);
+        for (let i = 0; i < binario.length; i++) {
+          bytes[i] = binario.charCodeAt(i);
+        }
+        return new Blob([bytes], { type: m[1].toLowerCase() });
+      }
 
-            const ct = String(res.headers.get('content-type') || '').toLowerCase();
-            if (ct.includes('text/html') || ct.includes('application/json')) return null;
+      function obterArquivoAnexo(img) {
+        const dir = String(img.dataset.fileDir || '').trim();
+        const name = String(img.dataset.fileName || '').trim();
+        const mimetype = String(img.dataset.fileMimetype || 'application/octet-stream').trim();
 
-            const blob = await res.blob();
-            if (!blob || !blob.size) return null;
-            if (blob.type && !blob.type.startsWith('image/') && blob.type !== 'application/octet-stream') {
-              return null;
-            }
+        if (!dir || !name) {
+          return Promise.reject(new ErroFluxo(
+            'ANEXO_SEM_REFERENCIA',
+            'O anexo não contém diretório e nome para consulta no FileView.'
+          ));
+        }
 
-            return URL.createObjectURL(blob);
-          };
+        const chave = JSON.stringify([dir, name, mimetype]);
+        if (arquivosEmCache.has(chave)) return arquivosEmCache.get(chave);
 
-          for (const u of urls) {
-            try {
-              const blobUrl = await tentarBlob(u, {
-                method: 'GET',
-                credentials: 'include',
-                cache: 'no-store',
-              });
+        const requisicao = (async () => {
+          // Endpoint observado no DevTools. Api.get acrescenta o token Bearer,
+          // tenta os tokens válidos disponíveis e trata respostas HTTP 401/403.
+          const resposta = await Api.get('Common/FileView/GetFileView', {
+            dir,
+            name,
+            mimetype,
+          });
 
-              if (blobUrl && aberto) {
-                blobUrls.push(blobUrl);
-                img.src = blobUrl;
-                return;
-              }
-            } catch (_) {}
+          if (!aberto) return null;
 
-            for (const token of tokens) {
-              try {
-                const blobUrl = await tentarBlob(u, {
-                  method: 'GET',
-                  credentials: 'omit',
-                  cache: 'no-store',
-                  headers: {
-                    Authorization: 'Bearer ' + token,
-                  },
-                });
-
-                if (blobUrl && aberto) {
-                  blobUrls.push(blobUrl);
-                  img.src = blobUrl;
-                  return;
-                }
-              } catch (_) {}
-            }
+          const dataUri = resposta && resposta.response;
+          const blob = dataUriParaBlob(dataUri);
+          if (!blob.size) {
+            throw new ErroFluxo('ANEXO_VAZIO', 'A API FileView retornou um arquivo vazio.');
           }
 
-          if (aberto && img.parentElement) {
-            const container = img.parentElement;
-            container.classList.remove('tem-imagem');
-            container.removeAttribute('role');
-            container.removeAttribute('tabindex');
-            container.removeAttribute('title');
-
-            const overlay = container.querySelector('.anexo-overlay');
-            if (overlay) overlay.remove();
-
-            const avisoImg = img.ownerDocument.createElement('div');
-            avisoImg.className = 'anexo-sem-preview';
-            avisoImg.textContent = 'Pré-visualização indisponível';
-            img.replaceWith(avisoImg);
-          }
+          const blobUrl = URL.createObjectURL(blob);
+          blobUrls.push(blobUrl);
+          return { blobUrl, dataUri, mime: blob.type };
         })();
 
+        arquivosEmCache.set(chave, requisicao);
+        requisicao.catch(() => {
+          if (arquivosEmCache.get(chave) === requisicao) {
+            arquivosEmCache.delete(chave);
+          }
+        });
+        return requisicao;
+      }
+
+      function carregarMiniaturaFallback(img) {
+        if (!nativeFetch || !aberto || !img) return Promise.resolve(null);
+        if (img.__fallbackPromise) return img.__fallbackPromise;
+
+        const tentativa = (async () => {
+          const arquivo = await obterArquivoAnexo(img);
+          if (!aberto || !img.isConnected) return null;
+
+          img.src = arquivo.blobUrl;
+          img.hidden = false;
+          img.dataset.loaded = 'true';
+
+          const preview = img.closest('.anexo-preview');
+          const placeholder = preview && preview.querySelector('.anexo-sem-preview');
+          if (placeholder) placeholder.remove();
+
+          return arquivo;
+        })();
+
+        img.__fallbackPromise = tentativa.catch((erro) => {
+          img.__fallbackPromise = null;
+          if (aberto && img.isConnected) {
+            const preview = img.closest('.anexo-preview');
+            const placeholder = preview && preview.querySelector('.anexo-sem-preview');
+            if (placeholder) placeholder.textContent = 'Pré-visualização indisponível';
+            log('Falha ao carregar anexo pelo FileView:', erro && erro.message ? erro.message : erro);
+          }
+          return null;
+        });
+
         return img.__fallbackPromise;
+      }
+
+      async function abrirAnexoEmNovaAba(img) {
+        // Abrir a janela antes do await mantém a ação vinculada ao clique do usuário,
+        // evitando que o bloqueador de pop-ups descarte a nova aba.
+        const novaAba = window.open('about:blank', '_blank');
+        if (!novaAba) return;
+
+        const arquivo = await carregarMiniaturaFallback(img);
+        if (!arquivo || novaAba.closed) {
+          if (!novaAba.closed) novaAba.close();
+          return;
+        }
+
+        try {
+          const doc = novaAba.document;
+          doc.title = img.alt || 'Anexo';
+          doc.documentElement.style.background = '#202124';
+          doc.body.style.cssText = 'margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#202124;';
+
+          const imagem = doc.createElement('img');
+          imagem.src = arquivo.dataUri;
+          imagem.alt = img.alt || 'Anexo';
+          imagem.style.cssText = 'max-width:100%;max-height:100vh;object-fit:contain;';
+          doc.body.replaceChildren(imagem);
+
+          // A nova aba recebe os bytes como data URI e não depende do ciclo de vida
+          // do Blob URL, que é revogado quando o modal do protocolo é fechado.
+          novaAba.opener = null;
+        } catch (erro) {
+          try { novaAba.close(); } catch (_) {}
+          log('Não foi possível abrir o anexo em nova aba:', erro && erro.message ? erro.message : erro);
+        }
       }
 
       return {
@@ -2523,18 +2660,15 @@
           );
 
           const docsPreparados = new WeakSet();
-          const imgsObservadas = new WeakSet();
 
           const abrirFotoDoBox = async (box) => {
             if (!box) return;
-            const img = box.querySelector('img');
+            const img = box.querySelector('img[data-file-dir][data-file-name]');
             if (!img) return;
-            if (img.__fallbackPromise) {
-              try {
-                await img.__fallbackPromise;
-              } catch (_) {}
-            }
-            if (!aberto || !img.isConnected) return;
+
+            const arquivo = await carregarMiniaturaFallback(img);
+            if (!arquivo || !aberto || !img.isConnected) return;
+
             const src = img.currentSrc || img.src;
             if (!src) return;
             abrirLightbox({
@@ -2544,19 +2678,9 @@
           };
 
           const verificarImagens = (doc) => {
-            doc.querySelectorAll('img').forEach((img) => {
-              if (img.complete && img.naturalWidth === 0) {
+            doc.querySelectorAll('img[data-file-dir][data-file-name]').forEach((img) => {
+              if (!img.dataset.loaded && !img.__fallbackPromise) {
                 carregarMiniaturaFallback(img);
-                return;
-              }
-
-              if (!imgsObservadas.has(img)) {
-                imgsObservadas.add(img);
-                img.addEventListener(
-                  'error',
-                  () => carregarMiniaturaFallback(img),
-                  { once: true }
-                );
               }
             });
           };
@@ -2575,6 +2699,15 @@
                 });
 
                 doc.addEventListener('click', (e) => {
+                  const link = e.target && e.target.closest && e.target.closest('[data-anexo-abrir]');
+                  if (link) {
+                    e.preventDefault();
+                    const card = link.closest('.anexo-card');
+                    const img = card && card.querySelector('img[data-file-dir][data-file-name]');
+                    if (img) abrirAnexoEmNovaAba(img);
+                    return;
+                  }
+
                   const box = e.target && e.target.closest && e.target.closest('.anexo-preview.tem-imagem');
                   if (box) abrirFotoDoBox(box);
                 });
@@ -2790,6 +2923,7 @@
     return {
       script: CONFIG.VERSAO,
       pagina: location.pathname + location.hash,
+      origemApi: Net.origemApi(),
       protocolo,
 
       erro: erro && {
