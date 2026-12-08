@@ -225,7 +225,7 @@ function mostrarAvisoMultiplasConexoes() {
             min-width: 0;
         ">
             <span style="font-weight: 700;">
-                Mais de 1 contrato encontrado.
+                Mais de uma conexão encontrada.
             </span>
 
             <span style="font-weight: 400;">
