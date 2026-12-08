@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Osir - Acessar Contrato na Etiqueta
 // @namespace    https://github.com/Lucashackd/Scripts-Osirnet
-// @version      2.1
+// @version      2.2
 // @description  Abre o contrato e acessa automaticamente a conexão quando existe apenas uma.
 // @author       Lucas Hackbart Döhnert
 // @match        https://erp.osirnet.com.br/ui/*/legacy/operations/*
